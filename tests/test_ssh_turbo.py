@@ -281,6 +281,52 @@ class MCPEndToEndTests(unittest.TestCase):
         )
         self.assertEqual(syntax.returncode, 0, msg=syntax.stderr)
 
+    def test_batch_keeps_medium_output_intact_and_truncates_huge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stub_ssh = Path(tmp) / "ssh"
+            stub_ssh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, subprocess\n"
+                "args = sys.argv[1:]\n"
+                "if '-O' in args or '-M' in args:\n"
+                "    sys.exit(1)\n"
+                "if '--' in args:\n"
+                "    idx = args.index('--')\n"
+                "    cmd = ' '.join(args[idx+1:])\n"
+                "    if cmd.strip() == 'sh -s':\n"
+                "        p = subprocess.run(['sh', '-s'], input=sys.stdin.read(), text=True)\n"
+                "        sys.exit(p.returncode)\n"
+                "sys.exit(0)\n",
+                encoding="utf-8",
+            )
+            stub_ssh.chmod(stub_ssh.stat().st_mode | stat.S_IEXEC)
+
+            handler = TurboMCPHandler(cfg=TurboConfig(ssh_binary=str(stub_ssh), control_persist=0))
+            med_cmd = "i=1; while [ $i -le 30 ]; do printf 'svc-%02d active running unit description\\n' $i; i=$((i+1)); done"
+            huge_cmd = "i=1; while [ $i -le 200 ]; do printf 'proc-%03d python worker\\n' $i; i=$((i+1)); done"
+            resp = handler.call_tool(
+                "ssh_batch",
+                {
+                    "host": "localstub",
+                    "commands": [
+                        {"name": "c1", "cmd": "echo one"},
+                        {"name": "c2", "cmd": "echo two"},
+                        {"name": "c3", "cmd": "echo three"},
+                        {"name": "medium", "cmd": med_cmd},
+                        {"name": "huge", "cmd": huge_cmd},
+                    ],
+                },
+            )
+            self.assertFalse(resp["isError"])
+            text = resp["content"][0]["text"]
+            med_section = text.split("## medium (exit=0)\n", 1)[1].split("\n\n## huge", 1)[0]
+            huge_section = text.split("## huge (exit=0)\n", 1)[1]
+            self.assertIn("svc-01", med_section)
+            self.assertIn("svc-30", med_section)
+            self.assertNotIn("truncated", med_section)
+            self.assertIn("id=o5", huge_section)
+            self.assertIn("truncated", huge_section)
+
 
 if __name__ == "__main__":
     unittest.main()

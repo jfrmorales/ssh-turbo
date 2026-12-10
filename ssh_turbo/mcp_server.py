@@ -96,7 +96,8 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 },
                 "cwd": {"type": "string", "description": "Optional remote working directory."},
                 "stop_on_error": {"type": "boolean", "description": "Stop executing remaining commands on first non-zero exit."},
-                "max_lines_per_cmd": {"type": "integer", "description": "Max lines per command section (default 25)."},
+                "max_lines_per_cmd": {"type": "integer", "description": "Max lines per command section (default 40)."},
+                "max_chars_per_cmd": {"type": "integer", "description": "Max chars per command section (default 2400)."},
                 "timeout": {"type": "integer", "description": "Timeout in seconds (default 60)."},
             },
             "required": ["host", "commands"],
@@ -256,7 +257,8 @@ class TurboMCPHandler:
 
         cwd = params.get("cwd")
         stop_on_error = bool(params.get("stop_on_error", False))
-        max_lines_per_cmd = int(params.get("max_lines_per_cmd") or 25)
+        max_lines_per_cmd = int(params.get("max_lines_per_cmd") or 40)
+        max_chars_per_cmd = int(params.get("max_chars_per_cmd") or 2400)
         timeout = int(params.get("timeout") or max(self.cfg.default_timeout, 60))
 
         res = exec_batch(
@@ -278,7 +280,7 @@ class TurboMCPHandler:
             comp = compress_output(
                 item.output,
                 max_lines=max_lines_per_cmd,
-                max_chars=max(600, self.cfg.default_max_chars // max(1, len(res.items))),
+                max_chars=max_chars_per_cmd,
                 output_id=oid,
             )
             raw_tok_sum += comp.raw_tokens

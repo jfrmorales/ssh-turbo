@@ -73,7 +73,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     blocks: list[str] = []
     for item in res.items:
         oid = store.save(args.host, item.command, strip_ansi(item.output))
-        comp = compress_output(item.output, max_lines=25, max_chars=1500, output_id=oid)
+        comp = compress_output(item.output, max_lines=40, max_chars=2400, output_id=oid)
         raw_tok += comp.raw_tokens
         out_tok += comp.out_tokens
         blocks.append(f"=== {item.name} (exit={item.exit_code}) ===\n{comp.text or '(sin salida)'}")
