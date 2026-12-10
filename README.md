@@ -1,8 +1,8 @@
 # ssh-turbo
 
-Zero-dependency **MCP (Model Context Protocol) server** and **CLI** (`python3` 3.10+ stdlib + OpenSSH `ssh` only) built to accelerate SSH workflows for AI agents (**Claude Code**, **Antigravity CLI**, **Claude Desktop**, **Synara**, and any stdio MCP client) while drastically reducing token consumption and network round-trips.
+Zero-dependency **MCP (Model Context Protocol) server** and **CLI** shipped as a single static Go binary (Go standard library only; it shells out to your system OpenSSH `ssh`) built to accelerate SSH workflows for AI agents (**Claude Code**, **Antigravity CLI**, **Claude Desktop**, **Synara**, and any stdio MCP client) while drastically reducing token consumption and network round-trips.
 
-- **Zero external dependencies**: no `pip`, `npm`, or virtual environments required.
+- **Zero external dependencies**: one self-contained binary. No Python, `pip`, `npm`, or virtual environments; Go is only needed if you want to build from source.
 - **Non-interactive by design**: always runs with `BatchMode=yes` so hung password prompts never stall an agent.
 - **Drop-in MCP + CLI**: runs as a newline-delimited JSON-RPC 2.0 stdio server by default, or interactively from your terminal.
 
@@ -15,7 +15,7 @@ Standard SSH usage in AI agents is slow and token-expensive: every command pays 
 `ssh-turbo` optimizes every stage:
 
 1. **Automatic SSH Multiplexing (`ControlMaster`)**
-   Spawns and reuses persistent background OpenSSH master connections (`ControlPersist`, default `300` seconds) using short SHA-256 socket paths (`<tempdir>/ssh-turbo-<uid>/<sha256[:16]>.sock`, safely under the POSIX 104-byte Unix socket path limit). Child stdio streams are detached (`DEVNULL`) so background master processes never hang `stdout`/`stderr` pipes. Stale sockets are cleaned up automatically, and multiplexing degrades gracefully if disabled (`control_persist: 0`) or on Windows.
+   Spawns and reuses persistent background OpenSSH master connections (`ControlPersist`, default `300` seconds) using short SHA-256 socket paths (`<tempdir>/ssh-turbo-<uid>/<sha256[:16]>.sock`, safely under the POSIX 104-byte Unix socket path limit). Child stdio streams are detached (`/dev/null`) so background master processes never hang `stdout`/`stderr` pipes. Stale sockets are cleaned up automatically, and multiplexing degrades gracefully if disabled (`control_persist: 0`) or on Windows.
 
 2. **Single Round-Trip Batching (`ssh_batch`)**
    Executes multiple commands over a single SSH session via `sh -s`, framing each command with randomized cryptographic sentinels (`__SSHTURBO_<hex>__`). Returns per-command output and exit codes in one network round-trip and one agent turn.
@@ -39,7 +39,7 @@ Standard SSH usage in AI agents is slow and token-expensive: every command pays 
 
 ## Example Token Savings & Typical Workflow
 
-Running `./ssh-turbo demo` demonstrates the offline compression pipeline on a 156-line noisy service log (containing ANSI colors, `\r` download progress updates, 48 repeated warning lines, 94 `INFO` lines, and a trailing `ERROR`):
+Running `ssh-turbo demo` demonstrates the offline compression pipeline on a 156-line noisy service log (containing ANSI colors, `\r` download progress updates, 48 repeated warning lines, 94 `INFO` lines, and a trailing `ERROR`):
 
 ```text
 1) Noisy log compression (ANSI + \r + 48 repeated lines + 94 INFO lines):
@@ -74,18 +74,18 @@ ssh_output(output_id="o1", grep="ERROR")
 
 ## Benchmarks
 
-All numbers below were produced by [`benchmarks/benchmark.py`](benchmarks/benchmark.py) using `ssh-turbo`'s built-in token estimator (`~4 chars/token`) and **default MCP tool limits** (`ssh_exec`: `60` lines / `4,000` chars; `ssh_batch`: `40` lines / `2,400` chars per command). Token counts are measured end-to-end on the full MCP tool responses (including metadata headers).
+All numbers below were produced by [`benchmarks/`](benchmarks/main.go) (`go run ./benchmarks`) using `ssh-turbo`'s built-in token estimator (`~4 chars/token`) and **default MCP tool limits** (`ssh_exec`: `60` lines / `4,000` chars; `ssh_batch`: `40` lines / `2,400` chars per command). Token counts are measured end-to-end on the full MCP tool responses (including metadata headers).
 
 ### Token & Context Reduction
 
 | Scenario | Tool | Raw Lines | Raw Tokens | Sent Tokens | Saved | SSH Calls |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
 | Noisy deploy / Docker log | `ssh_exec` | 294 | 4,787 | 1,035 | **78.4%** | 1 |
-| Large `journalctl` log (1,000 lines) | `ssh_exec` | 1,000 | 21,733 | 1,037 | **95.2%** | 1 |
+| Large `journalctl` log (1,000 lines) | `ssh_exec` | 1,000 | 21,733 | 1,036 | **95.2%** | 1 |
 | Verbose build / test output | `ssh_exec` | 520 | 7,632 | 632 | **91.7%** | 1 |
 | Spillover grep on buffered log | `ssh_output` | 1,000 | 21,733 | 39 | **99.8%** | 0 |
 | Server-side grep on 5,000-line file | `ssh_read` | 5,000 | 98,450 | 164 | **99.8%** | 1 |
-| 5-command diagnostic bundle | `ssh_batch` | 325 | 6,436 | 1,382 | **78.5%** | 1 |
+| 5-command diagnostic bundle | `ssh_batch` | 325 | 6,436 | 1,381 | **78.5%** | 1 |
 
 ### Round-Trip & Agent Turn Reduction
 
@@ -94,33 +94,37 @@ All numbers below were produced by [`benchmarks/benchmark.py`](benchmarks/benchm
 | 5-command host check | 5 handshakes, 5 agent turns | 1 handshake + 4 mux calls, 5 turns | **1 mux round-trip, 1 agent turn** |
 | 10-command diagnostics | 10 handshakes, 10 agent turns | 1 handshake + 9 mux calls, 10 turns | **1 mux round-trip, 1 agent turn** |
 | Follow-up `grep` on a truncated log | Re-run SSH (1 handshake, 1 turn) | `ssh_output`: **0 SSH calls** | `ssh_output`: **0 SSH calls** |
-| Repeated host OS/tool discovery | Re-probe via SSH each session | `ssh_host_info`: **1 probe per 24h TTL** | **Local cache hit (~0.02 ms)** |
+| Repeated host OS/tool discovery | Re-probe via SSH each session | `ssh_host_info`: **1 probe per 24h TTL** | **Local cache hit (~0.01 ms)** |
 
 ### Local Processing Overhead
 
-Measured on Python `3.12.3` (`Linux x86_64`, 50 iterations per operation):
+Measured on Go `1.27.3` (`Linux x86_64`, 50 iterations per operation):
 
 | Operation | Iterations | Median | p95 |
 | :--- | ---: | ---: | ---: |
-| `compress_output() (1,000-line log)` | 50 | 0.540 ms | 0.668 ms |
-| `OutputStore.query(grep='ERROR') (1,000 lines)` | 50 | 0.561 ms | 0.637 ms |
-| `FactsCache.get() (warm JSON cache hit)` | 50 | 0.023 ms | 0.030 ms |
-| `parse_ssh_config() (50 hosts + Include)` | 50 | 1.898 ms | 2.068 ms |
+| `Compress() (1,000-line log)` | 50 | 0.369 ms | 0.863 ms |
+| `OutputStore.Query(grep='ERROR') (1,000 lines)` | 50 | 0.145 ms | 0.187 ms |
+| `FactsCache.Get() (warm JSON cache hit)` | 50 | 0.007 ms | 0.010 ms |
+| `ParseSSHConfig() (50 hosts + Include)` | 50 | 0.091 ms | 0.182 ms |
+
+Process start-up is effectively instant: `ssh-turbo --help` takes about 2 ms and ~6 MB of RSS (the previous Python implementation needed ~50 ms and ~20 MB).
 
 ### Reproducing & Live SSH Latency Benchmarks
 
 Run the offline suite in table, Markdown, or JSON format:
 
 ```bash
-python3 benchmarks/benchmark.py
-python3 benchmarks/benchmark.py --format markdown
-python3 benchmarks/benchmark.py --format json
+go run ./benchmarks
+go run ./benchmarks --format markdown
+go run ./benchmarks --format json
+make bench              # same thing through the Makefile
+make bench-go           # testing.B micro-benchmarks (compress, store query, facts cache, ssh config parse)
 ```
 
 To also measure real end-to-end SSH latency (Direct SSH vs warm `ControlMaster` vs `ssh_batch` vs `ssh_host_info` cold/cached) against one of your own hosts using safe read-only commands (`uname -sr`, `uptime`, `df -h /`, `free -h`, `id`):
 
 ```bash
-python3 benchmarks/benchmark.py --host my-server --runs 5
+go run ./benchmarks --host my-server --runs 5
 ```
 
 ---
@@ -129,12 +133,11 @@ python3 benchmarks/benchmark.py --host my-server --runs 5
 
 ### Requirements
 
-- `python3` (3.10+)
 - OpenSSH client (`ssh`)
-- `git`
+- `curl` or `wget` (installer only)
 - Ensure `~/.local/bin` is in your `PATH`.
 
-No `pip`, `npm`, or virtual environment is needed.
+No Python, `pip`, `npm`, or `git` is needed. Go (1.27+) is only required to build from source.
 
 ### One-Line Install (New Machine)
 
@@ -142,42 +145,54 @@ No `pip`, `npm`, or virtual environment is needed.
 curl -fsSL https://raw.githubusercontent.com/jfrmorales/ssh-turbo/main/install.sh | bash
 ```
 
-To install from a custom Git repository or mirror, or into a custom directory:
+This downloads the binary of the latest GitHub Release for your OS and architecture (Linux or macOS, `amd64` or `arm64`) into `~/.local/bin/ssh-turbo`, verifying its sha256 against the release's `checksums.txt`.
+
+To pin a version, use a mirror, or install into another directory:
 
 ```bash
-SSH_TURBO_REPO_URL="git@your-server:utils/ssh-turbo.git" \
-SSH_TURBO_DIR="$HOME/.local/share/ssh-turbo" \
-  curl -fsSL https://raw.githubusercontent.com/jfrmorales/ssh-turbo/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/jfrmorales/ssh-turbo/main/install.sh \
+  | SSH_TURBO_VERSION=v0.2.0 SSH_TURBO_BASE_URL="https://mirror.example/ssh-turbo/releases" \
+    bash -s -- --dir "$HOME/bin"
 ```
 
-### From an Existing Local Clone
+A mirror must serve `<base>/latest/download/<asset>` (or `<base>/download/<version>/<asset>` when pinned) plus `checksums.txt`, like GitHub Releases does.
+
+### From an Existing Local Clone (build from source)
 
 ```bash
 git clone https://github.com/jfrmorales/ssh-turbo.git
 cd ssh-turbo
-./install.sh
+./install.sh               # builds with Go if it is installed, otherwise downloads the release
+./install.sh --from-source # force a source build (requires Go)
 ```
+
+A source build made from an untagged commit reports version `dev`; such a build cannot self-update (see [Updating](#updating--uninstalling)) and the auto-update timer is skipped.
 
 ### What `install.sh` Does
 
 `install.sh` is idempotent and safe to re-run:
 
-- Links `~/.local/bin/ssh-turbo` to the repository's `ssh-turbo` executable.
-- Automatically registers `ssh-turbo` in any detected MCP client:
-  - **Claude Code**: `claude mcp add -s user ssh-turbo -- python3 ~/.local/bin/ssh-turbo`
-  - **Antigravity CLI**: `agy mcp add ssh-turbo python3 ~/.local/bin/ssh-turbo`
+- Installs the binary atomically at `~/.local/bin/ssh-turbo`.
+- Automatically registers `ssh-turbo` in any detected MCP client, pointing at the binary directly:
+  - **Claude Code**: `claude mcp add -s user ssh-turbo -- ~/.local/bin/ssh-turbo`
+  - **Antigravity CLI**: `agy mcp add ssh-turbo ~/.local/bin/ssh-turbo`
   - **Claude Desktop**: updates `claude_desktop_config.json` (on Linux and macOS) if its config directory exists.
-- Enables a `systemd --user` timer (`ssh-turbo-update.timer`, firing 5 minutes after boot and every 6 hours, `Persistent=true`) that runs `ssh-turbo update --quiet` (`git pull --ff-only`, never overwriting local changes). On systems without `systemd --user` (such as macOS), it prints an equivalent `crontab` entry.
+- Enables a `systemd --user` timer (`ssh-turbo-update.timer`, firing 5 minutes after boot and every 6 hours, `Persistent=true`) that runs `ssh-turbo update --quiet`. On systems without `systemd --user` (such as macOS), it prints an equivalent `crontab` entry.
 
 #### Installer Options
 
 | Flag | Description |
 | :--- | :--- |
-| `--dir <path>` | Custom clone/install directory (when running outside a local clone; defaults to `~/.local/share/ssh-turbo`). |
+| `--dir <path>` | Directory to install the binary into (defaults to `~/.local/bin`). |
+| `--from-source` | Build from the local clone with Go instead of downloading a release. |
 | `--no-mcp` | Skip registering `ssh-turbo` in Claude Code, Antigravity CLI, and Claude Desktop. |
 | `--no-timer` | Skip configuring the periodic auto-update `systemd --user` timer. |
-| `--uninstall` | Disable and remove the `systemd --user` timer, delete `~/.local/bin/ssh-turbo`, and remove MCP registrations (does **not** delete the local git clone). |
+| `--uninstall` | Disable and remove the `systemd --user` timer, delete the installed binary, and remove MCP registrations. |
 | `-h`, `--help` | Show installer usage help. |
+
+### Manual Install (any platform, including Windows)
+
+Download `ssh-turbo_<os>_<arch>[.exe]` and `checksums.txt` from the [Releases page](https://github.com/jfrmorales/ssh-turbo/releases), verify the checksum, make the file executable, and put it anywhere on your `PATH`. Windows runs in direct (non-multiplexed) SSH mode.
 
 ### Manual MCP Client Configuration (Synara, Cursor, etc.)
 
@@ -187,8 +202,8 @@ Add the following entry to your client's `mcpServers` configuration:
 {
   "mcpServers": {
     "ssh-turbo": {
-      "command": "python3",
-      "args": ["/path/to/.local/bin/ssh-turbo"]
+      "command": "/path/to/.local/bin/ssh-turbo",
+      "args": []
     }
   }
 }
@@ -196,14 +211,17 @@ Add the following entry to your client's `mcpServers` configuration:
 
 ### Updating & Uninstalling
 
-Update manually at any time:
+ssh-turbo updates itself from GitHub Releases (no `git pull`):
 
 ```bash
-ssh-turbo update          # runs git pull --ff-only (skips if working tree is dirty or diverged)
-ssh-turbo update --quiet  # silent unless an error occurs
+ssh-turbo update            # download, verify sha256 and atomically replace the running binary
+ssh-turbo update --check    # only report whether a newer release exists
+ssh-turbo update --quiet    # silent unless an error occurs (what the timer runs)
 ```
 
-Uninstall links, timer, and MCP entries:
+`update` queries `https://api.github.com/repos/jfrmorales/ssh-turbo/releases/latest` (override with `SSH_TURBO_RELEASE_URL` for a mirror), downloads the asset matching your OS/architecture, checks it against `checksums.txt`, writes a temporary file next to the binary and renames it into place. It never downgrades. A binary built from source without a version tag (`dev`) refuses to update and says so.
+
+Uninstall binary, timer, and MCP entries:
 
 ```bash
 ./install.sh --uninstall
@@ -320,8 +338,8 @@ ssh-turbo batch my-server --cwd /srv/app "git rev-parse --short HEAD" "docker co
 # Run the offline compression & spillover grep demo
 ssh-turbo demo
 
-# Fast-forward local repository
-ssh-turbo update [--quiet]
+# Update to the latest release (or just check)
+ssh-turbo update [--quiet] [--check]
 ```
 
 ### CLI Options Summary
@@ -329,7 +347,9 @@ ssh-turbo update [--quiet]
 - `exec <host> <command...>`: `--cwd DIR`, `--max-lines N` (default `60`), `--max-chars N` (default `4000`), `--timeout SEC` (default `30`), `--raw`
 - `batch <host> <commands...>`: `--cwd DIR`
 - `info <host>`: `--refresh`
-- `update`: `--quiet`
+- `update`: `--quiet`, `--check`
+
+For `exec`, options may appear before the host or between the host and the command; everything from the first non-option token after the host is the remote command, passed through verbatim.
 
 ---
 
@@ -360,7 +380,7 @@ Create `~/.config/ssh-turbo/config.json` (or `$XDG_CONFIG_HOME/ssh-turbo/config.
 | `default_max_lines` | `int` | `60` | Default maximum output lines for `ssh_exec`. |
 | `default_max_chars` | `int` | `4000` | Default maximum output characters for `ssh_exec`. |
 | `facts_ttl_seconds` | `int` | `86400` | Host facts cache TTL in seconds (`0` disables expiration). |
-| `readonly_hosts` | `list[str]` | `[]` | Case-sensitive glob patterns (`fnmatchcase`) for read-only hosts. |
+| `readonly_hosts` | `list[str]` | `[]` | Case-sensitive shell-style glob patterns (`*`, `?`, `[seq]`) for read-only hosts. |
 | `ssh_binary` | `str` | `"ssh"` | Path or name of the SSH executable to invoke. |
 
 ### Environment Variables
@@ -372,8 +392,10 @@ Create `~/.config/ssh-turbo/config.json` (or `$XDG_CONFIG_HOME/ssh-turbo/config.
 | `SSH_TURBO_SSH_BIN` | Runtime | Overrides `ssh_binary`. |
 | `XDG_CONFIG_HOME` | Runtime | Base directory for `ssh-turbo/config.json` (defaults to `~/.config`). |
 | `XDG_CACHE_HOME` | Runtime | Base directory for `ssh-turbo/facts.json` (defaults to `~/.cache`). |
-| `SSH_TURBO_REPO_URL` | Installer | Git URL cloned by `install.sh` when installing remotely. |
-| `SSH_TURBO_DIR` | Installer | Target install directory for `install.sh` (defaults to `~/.local/share/ssh-turbo`). |
+| `SSH_TURBO_RELEASE_URL` | Runtime (`update`) | Release metadata endpoint used by `ssh-turbo update` (defaults to the GitHub API `releases/latest` URL). |
+| `SSH_TURBO_VERSION` | Installer | Pin `install.sh` to a release tag (e.g. `v0.2.0`) instead of the latest. |
+| `SSH_TURBO_BASE_URL` | Installer | Base URL of the releases (mirror) used by `install.sh`. |
+| `SSH_TURBO_DIR` | Installer | Install directory for `install.sh` (same as `--dir`, defaults to `~/.local/bin`). |
 
 ### File Locations
 
@@ -382,8 +404,7 @@ Create `~/.config/ssh-turbo/config.json` (or `$XDG_CONFIG_HOME/ssh-turbo/config.
 | `~/.config/ssh-turbo/config.json` | Optional runtime configuration file. |
 | `~/.cache/ssh-turbo/facts.json` | Persistent host facts cache (`0700` directory). |
 | `<tempdir>/ssh-turbo-<uid>/<sha256[:16]>.sock` | OpenSSH `ControlMaster` Unix domain sockets (`0700` directory). |
-| `~/.local/bin/ssh-turbo` | Symlink created by `install.sh`. |
-| `~/.local/share/ssh-turbo` | Default clone directory when installed via `curl \| bash`. |
+| `~/.local/bin/ssh-turbo` | Binary installed by `install.sh` (and replaced in place by `ssh-turbo update`). |
 
 ---
 
@@ -405,7 +426,7 @@ When a target `host` matches any pattern in `readonly_hosts` (e.g., `prod-*`, `*
 Additional security practices:
 - Runs `ssh` with `BatchMode=yes` using your existing `~/.ssh/config`, keys, and `ssh-agent`.
 - Creates cache and control socket directories with `0700` permissions.
-- `ssh_batch` uses a fresh `secrets.token_hex(8)` sentinel per invocation to isolate command boundaries.
+- `ssh_batch` uses a fresh `crypto/rand` 8-byte hex sentinel per invocation to isolate command boundaries.
 
 ---
 
@@ -414,33 +435,40 @@ Additional security practices:
 ### Repository Layout
 
 ```text
-ssh-turbo                  # Executable Python entrypoint
-install.sh                 # Idempotent installer, MCP registrar, and systemd timer setup
-benchmarks/
-  └── benchmark.py           # Zero-dependency offline & optional live SSH benchmark suite
-ssh_turbo/
-  ├── __init__.py          # Package metadata & __version__
-  ├── cli.py               # CLI subcommands, demo, and safe git fast-forward updater
-  ├── mcp_server.py        # Zero-dependency JSON-RPC 2.0 stdio MCP server & tool schemas
-  ├── ssh_runner.py        # ControlMaster lifecycle, exec, batching, remote read, host probe
-  ├── compressor.py        # ANSI/CR stripping, line deduplication, head+tail truncation
-  ├── store.py             # Bounded LRU spillover OutputStore & disk-backed FactsCache
-  └── config.py            # Config/env loading, ~/.ssh/config parser, socket paths, globs
-tests/
-  └── test_ssh_turbo.py    # Unit and E2E tests (compressor, store, config, runner, MCP stdio)
+go.mod                         # module github.com/jfrmorales/ssh-turbo (standard library only)
+cmd/ssh-turbo/main.go          # entrypoint
+internal/
+  ├── cli/                     # subcommands, argument parsing, demo, update wiring
+  ├── mcp/                     # JSON-RPC 2.0 stdio MCP server, tool handlers & schemas
+  ├── sshrunner/               # ControlMaster lifecycle, exec, batching, remote read, host probe, read-only guard
+  ├── compressor/              # ANSI/CR stripping, line deduplication, head+tail truncation
+  ├── store/                   # Bounded LRU spillover OutputStore & disk-backed FactsCache
+  ├── config/                  # Config/env loading, ~/.ssh/config parser, socket paths
+  ├── update/                  # Release check, sha256 verification, atomic self-replacement
+  ├── version/                 # Version string injected with -ldflags
+  └── pycompat, jsonx, testutil  # small helpers (text semantics, ordered JSON, test ssh stub)
+benchmarks/main.go             # Offline & optional live SSH benchmark suite
+scripts/                       # release.sh (tag + push), publish-release.sh (build + GitHub Release)
+install.sh                     # Idempotent installer, MCP registrar, and systemd timer setup
+Makefile                       # build / test / bench / lint / dist / release
+.forgejo/workflows/            # CI and release pipelines
 ```
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) for design decisions and the release procedure.
 
 ### Platform Support
 
 - **Linux & macOS**: Full support including `ControlMaster` connection multiplexing (`systemd --user` auto-update timer on Linux; `crontab` hint on macOS).
-- **Windows**: Runs in direct (non-multiplexed) SSH mode automatically (`control_socket_path` returns `None`).
+- **Windows**: Runs in direct (non-multiplexed) SSH mode automatically (multiplexing is disabled when no socket path is available).
 
-### Running Tests
+### Building & Running Tests
 
 ```bash
-python3 -m unittest discover -s tests -v
-bash -n install.sh
-./ssh-turbo demo
+make build        # ./bin/ssh-turbo (version "dev")
+make test         # go test -vet=all ./...
+make race         # go test -race ./...
+make lint         # gofmt + go vet + shellcheck
+./bin/ssh-turbo demo
 ```
 
 ---

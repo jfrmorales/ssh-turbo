@@ -1,0 +1,92 @@
+# Checks every push and pull request: formatting, vet, tests, and that the
+# project builds for every platform that gets published.
+#
+# This runs on the self-hosted Forgejo and not on GitHub on purpose: CI should
+# not depend on a third-party service. The GitHub repository stays the public
+# face (releases and installer downloads) but executes nothing.
+#
+# The job runs inside the official Go image rather than the image behind the
+# `docker` label (node based, no Go): the runner cannot start containers from
+# inside a job, so the job container itself has to carry the toolchain.
+#
+# The ssh-turbo-ci-* volumes are the Go caches (modules and build). The runner
+# only accepts named volumes with that prefix (`valid_volumes` in its own
+# configuration, which lives outside this repository).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Two pushes in a row used to leave two jobs running; the first no longer matters.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: docker
+    # Go's -timeout only covers the tests; this covers the rest of the job.
+    timeout-minutes: 30
+    container:
+      image: docker.io/library/golang:1.27.4
+      options: >-
+        -v ssh-turbo-ci-gomod:/go/pkg/mod
+        -v ssh-turbo-ci-gocache:/root/.cache/go-build
+    env:
+      # The CI clone is an artificial git init: without this every go build/test
+      # wastes time stamping VCS metadata that means nothing here.
+      GOFLAGS: -buildvcs=false
+    steps:
+      # Cloned by hand instead of actions/checkout on purpose: that action is
+      # written in JavaScript and needs `node` INSIDE the job container, which
+      # the Go image does not ship. git is in the image, so cloning is cheaper
+      # than dragging a whole runtime in just for this.
+      #
+      # The exact commit that triggered the job is fetched, not the branch:
+      # another push may have landed between the push and the job start.
+      - name: clone
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          proto="${GITHUB_SERVER_URL%%://*}"
+          host="${GITHUB_SERVER_URL#*://}"
+          git config --global --add safe.directory '*'
+          git init -q .
+          git remote add origin "$proto://x-access-token:$TOKEN@$host/$GITHUB_REPOSITORY"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          echo "at $(git rev-parse --short HEAD)"
+
+      - name: format
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "these files are not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      # -vet=all inside go test: the same analysis as a standalone `go vet ./...`
+      # but sharing the compilation instead of paying for it twice.
+      - name: vet and tests
+        run: go test -vet=all ./... -timeout 15m
+
+      - name: shell scripts
+        run: |
+          bash -n install.sh
+          bash -n scripts/publish-release.sh
+          bash -n scripts/release.sh
+
+      # linux/amd64 is already compiled by go test. The rest of what gets
+      # published is built here with the real release flags.
+      - name: build every release target
+        run: |
+          set -e
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            echo ">> $target"
+            CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" \
+              go build -trimpath -ldflags "-s -w" -o /dev/null ./cmd/ssh-turbo
+          done

@@ -1,0 +1,61 @@
+# When a vX.Y.Z tag arrives, build the binaries and publish them as a GitHub
+# Release so ssh-turbo can be installed (install.sh) and self-updated
+# (`ssh-turbo update`) without compiling anything.
+#
+# `make release V=X.Y.Z` pushes the tag from the maintainer's machine; from
+# there on it is the CI's job. The GitHub repository executes nothing: it only
+# receives the release through its REST API, using a token stored as a secret
+# in Forgejo.
+#
+# The secret GH_RELEASE_TOKEN must exist in this Forgejo repository: a
+# fine-grained GitHub token limited to jfrmorales/ssh-turbo with write access
+# to Contents. It cannot be called GITHUB_* because Forgejo reserves that
+# prefix. Setup is documented in DEVELOPMENT.md.
+#
+# The real work lives in scripts/publish-release.sh, kept apart so it can be
+# run by hand: logic that only runs in CI is the logic nobody tests until it
+# breaks.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: docker
+    timeout-minutes: 30
+    container:
+      image: docker.io/library/golang:1.27.4
+      # Same caches as ci.yml: see there for why.
+      options: >-
+        -v ssh-turbo-ci-gomod:/go/pkg/mod
+        -v ssh-turbo-ci-gocache:/root/.cache/go-build
+    env:
+      GOFLAGS: -buildvcs=false
+    steps:
+      # By hand and not with actions/checkout: that action needs `node` inside
+      # the job container and the Go image does not ship it. See ci.yml.
+      - name: clone
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          proto="${GITHUB_SERVER_URL%%://*}"
+          host="${GITHUB_SERVER_URL#*://}"
+          git config --global --add safe.directory '*'
+          git init -q .
+          git remote add origin "$proto://x-access-token:$TOKEN@$host/$GITHUB_REPOSITORY"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      # Publishing without checking was possible: a tag pushed by hand skipped
+      # every local safeguard. With the caches mounted this costs little.
+      - name: check
+        run: go test -vet=all ./... -timeout 15m
+
+      - name: build and publish to GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+        run: scripts/publish-release.sh "$GITHUB_REF_NAME"

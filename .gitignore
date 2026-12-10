@@ -1,10 +1,12 @@
-__pycache__/
-*.py[cod]
-*$py.class
-.pytest_cache/
-.dev-out/
-.venv/
-venv/
-*.egg-info/
+# Build output
+bin/
 dist/
-build/
+/ssh-turbo
+*.exe
+*.test
+*.out
+coverage.*
+
+# Local state
+.dev-out/
+.env
