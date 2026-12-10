@@ -327,6 +327,28 @@ class MCPEndToEndTests(unittest.TestCase):
             self.assertIn("id=o5", huge_section)
             self.assertIn("truncated", huge_section)
 
+    def test_benchmark_script_json_output(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "benchmarks" / "benchmark.py"),
+                "--micro-runs",
+                "5",
+                "--format",
+                "json",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload.get("token_benchmarks"))
+        self.assertTrue(payload.get("overhead_benchmarks"))
+        for row in payload["token_benchmarks"]:
+            self.assertGreater(row["saved_pct"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
